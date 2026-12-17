@@ -13,10 +13,10 @@ on:
         description: "Fin exclusivo Quito, ej. 2026-12-17T02:30"
         required: true
       frame:
-        description: "Marco de velas"
-        default: M5
+        description: "ALL para todos los marcos o elige uno"
+        default: ALL
         type: choice
-        options: [M1, M5, M15, H1, H4, D1]
+        options: [ALL, M1, M5, M15, M30, H1, H4, D1]
 permissions:
   contents: read
 jobs:

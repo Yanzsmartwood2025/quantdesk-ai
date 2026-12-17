@@ -9,7 +9,7 @@ from pathlib import Path
 
 URL = "wss://api.derivws.com/trading/v1/options/ws/public"
 QUITO = timezone(timedelta(hours=-5))
-FRAMES = {"M1": 60, "M5": 300, "M15": 900, "H1": 3600, "H4": 14400, "D1": 86400}
+FRAMES = {"M1": 60, "M5": 300, "M15": 900, "M30": 1800, "H1": 3600, "H4": 14400, "D1": 86400}
 SYMBOL = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}\Z")
 COLUMNS = ("hora_quito", "apertura", "maximo", "minimo", "cierre")
 
@@ -81,6 +81,38 @@ def read_rows(client, symbol, start, end, step):
     return rows
 
 
+def export_frames(client, symbol, start, end, frames, folder):
+    result = {}
+    for frame in frames:
+        step = FRAMES[frame]
+        lo = ((start + step - 1) // step) * step
+        hi = (end // step) * step
+        if lo >= hi:
+            result[frame] = {"estado": "intervalo sin velas completas para este marco"}
+            continue
+        try:
+            rows = read_rows(client, symbol, lo, hi, step)
+            if not rows:
+                result[frame] = {"estado": "sin cotizaciones", "velas": 0,
+                                 "intervalos_sin_vela": (hi-lo)//step}
+                continue
+            path = folder / (symbol + "-" + frame + ".csv")
+            with path.open("x", newline="", encoding="utf-8") as f:
+                writer = csv.writer(f)
+                writer.writerow(COLUMNS)
+                for t, ohlc in sorted(rows.items()):
+                    writer.writerow([stamp(t), *ohlc])
+            missing = (hi - lo) // step - len(rows)
+            result[frame] = {"archivo": path.name, "velas": len(rows),
+                "intervalos_sin_vela": missing, "primera": stamp(min(rows)),
+                "ultima": stamp(max(rows))}
+            print(symbol, frame, len(rows), "velas;", missing, "intervalos sin vela", flush=True)
+        except (RuntimeError, KeyError, ValueError) as e:
+            result[frame] = {"error": str(e)}
+            print(symbol, frame, "ERROR:", e, flush=True)
+    return result
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--list", action="store_true", help="Lista el catálogo público de Deriv.")
@@ -88,7 +120,7 @@ def main():
                    help="Códigos separados por coma; ALL usa todo el catálogo público.")
     p.add_argument("--start", help="Fecha/hora inicial de Quito (ISO).")
     p.add_argument("--end", help="Fecha/hora final exclusiva de Quito (ISO).")
-    p.add_argument("--frame", default="M5", choices=FRAMES)
+    p.add_argument("--frame", default="ALL", choices=("ALL", *FRAMES))
     p.add_argument("--out", type=Path, default=Path("deriv-csv"))
     args = p.parse_args()
     all_symbols = args.symbols.strip().upper() == "ALL"
@@ -96,9 +128,8 @@ def main():
     if not args.list:
         try:
             start, end = as_epoch(args.start), as_epoch(args.end)
-            step = FRAMES[args.frame]
-            if start >= end or start % step or end % step or end > time.time() or end - start > 31 * 86400:
-                raise ValueError("Usa un intervalo pasado de hasta 31 días, alineado con el marco.")
+            if start >= end or end > time.time() or end - start > 31 * 86400:
+                raise ValueError("Usa un intervalo pasado de hasta 31 días.")
             if not all_symbols and (not symbols or any(not SYMBOL.fullmatch(x) for x in symbols)):
                 raise ValueError("Usa códigos válidos separados por coma o ALL.")
         except (ValueError, TypeError) as e:
@@ -114,25 +145,18 @@ def main():
                 return 0
             symbols = sorted(available)
         args.out.mkdir(parents=True, exist_ok=True)
+        frames = list(FRAMES) if args.frame == "ALL" else [args.frame]
         manifest = {"fuente": "Deriv API pública; no historial de ejecución MT5",
                     "inicio_quito": stamp(start), "fin_exclusivo_quito": stamp(end),
-                    "marco": args.frame, "simbolos": {}}
+                    "marcos": frames, "simbolos": {}}
         failures = 0
         for i, symbol in enumerate(symbols):
             try:
-                rows = read_rows(client, symbol, start, end, step)
-                if not rows:
-                    raise RuntimeError("Sin velas en el intervalo solicitado.")
-                path = args.out / (symbol + "-" + args.frame + ".csv")
-                with path.open("x", newline="", encoding="utf-8") as f:
-                    writer = csv.writer(f)
-                    writer.writerow(COLUMNS)
-                    for t, ohlc in sorted(rows.items()):
-                        writer.writerow([stamp(t), *ohlc])
-                missing = (end - start) // step - len(rows)
-                manifest["simbolos"][symbol] = {"archivo": path.name, "velas": len(rows),
-                    "intervalos_sin_vela": missing, "primera": stamp(min(rows)), "ultima": stamp(max(rows))}
-                print(symbol, len(rows), "velas;", missing, "intervalos sin vela", flush=True)
+                result = export_frames(client, symbol, start, end, frames, args.out)
+                manifest["simbolos"][symbol] = result
+                has_files = any("archivo" in info for info in result.values())
+                if not has_files or any("error" in info for info in result.values()):
+                    failures += 1
             except (RuntimeError, OSError, KeyError, ValueError, WebSocketException) as e:
                 failures += 1
                 manifest["simbolos"][symbol] = {"error": str(e)}

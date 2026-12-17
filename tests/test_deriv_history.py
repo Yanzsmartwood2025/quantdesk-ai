@@ -1,6 +1,8 @@
 import json
 import unittest
-from scripts.deriv_history import PublicClient, catalog, read_rows, as_epoch, stamp
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from scripts.deriv_history import PublicClient, catalog, read_rows, as_epoch, stamp, export_frames, FRAMES
 
 
 class Stub:
@@ -30,6 +32,15 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(min(r), st)
         self.assertEqual(max(r), st + 2303*300)
         self.assertEqual(stamp(st), "2026-12-09T02:30:00-05:00")
+    def test_exports_every_frame_and_omits_partial_candles(self):
+        start, end = 300, 2 * 86400 + 300
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            result = export_frames(Stub(), "R_25", start, end, list(FRAMES), out)
+            self.assertEqual(set(result), set(FRAMES))
+            self.assertEqual(result["D1"]["velas"], 1)
+            self.assertEqual(result["M5"]["velas"], 576)
+            self.assertEqual(len(list(out.glob("*.csv"))), 7)
     def test_public_guard(self):
         class Client:
             def send(self, payload):
