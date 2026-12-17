@@ -1,0 +1,47 @@
+name: Descargar historial Deriv (CSV)
+on:
+  workflow_dispatch:
+    inputs:
+      symbols:
+        description: "Códigos separados por coma; ALL para todo el catálogo"
+        default: "R_25,1HZ25V"
+        required: true
+      start:
+        description: "Inicio Quito, ej. 2026-12-09T02:30"
+        required: true
+      end:
+        description: "Fin exclusivo Quito, ej. 2026-12-17T02:30"
+        required: true
+      frame:
+        description: "Marco de velas"
+        default: M5
+        type: choice
+        options: [M1, M5, M15, H1, H4, D1]
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m unittest discover -s tests -p test_deriv_history.py
+      - run: python -m pip install websocket-client==1.9.2
+      - name: Consultar únicamente precios públicos
+        env:
+          SYMBOLS: ${{ inputs.symbols }}
+          START: ${{ inputs.start }}
+          END: ${{ inputs.end }}
+          FRAME: ${{ inputs.frame }}
+        run: |
+          python scripts/deriv_history.py --symbols="$SYMBOLS" --start="$START" --end="$END" --frame="$FRAME" --out deriv-csv
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: historial-deriv
+          path: deriv-csv/
+          if-no-files-found: ignore
+          retention-days: 7
